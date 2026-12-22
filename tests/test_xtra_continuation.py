@@ -1,7 +1,7 @@
 """Regression tests for Xtra queue continuation."""
 
-import base64
 import asyncio
+import base64
 import json
 import time
 from unittest.mock import AsyncMock
@@ -96,7 +96,8 @@ async def test_xtra_next_tracks_serializes_concurrent_requests():
     first, second, third = _token("first"), _token("second"), _token("third")
     client = AsyncMock()
 
-    async def request(*, method, url, json):
+    async def request(*, method: str, url: str, json: dict) -> dict:
+        del method
         if url.endswith("/tuneSource"):
             return {"sequenceToken": first, "streams": [{"id": "one"}]}
         await asyncio.sleep(0)
@@ -104,7 +105,8 @@ async def test_xtra_next_tracks_serializes_concurrent_requests():
             return {"sequenceToken": second, "streams": [{"id": "two"}]}
         if json["sequenceToken"] == second:
             return {"sequenceToken": third, "streams": [{"id": "three"}]}
-        raise AssertionError(f"Unexpected sequence token: {json['sequenceToken']}")
+        msg = f"Unexpected sequence token: {json['sequenceToken']}"
+        raise AssertionError(msg)
 
     client.request.side_effect = request
     stream = SxmStream(client, "channel-xtra", "channel")
