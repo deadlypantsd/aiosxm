@@ -24,7 +24,6 @@ LINEAR_KEY_ID = "00000000-0000-0000-0000-000000000000"
 # Entity types that hand back a queue of discrete tracks rather than one
 # continuous stream. Each entry in `streams` is a separate song.
 TRACK_CACHE_SIZE = 256
-TRACK_CACHE_TTL = 3600
 
 TRACK_QUEUE_TYPES = frozenset({"artist-station", "channel-xtra"})
 
@@ -155,8 +154,12 @@ class SxmStream:
 
     async def _peek(self, token: str) -> list[Track]:
         """Advance an Xtra queue without spending a skip."""
+        padded = token + "=" * (-len(token) % 4)
         try:
-            decoded = json.loads(base64.b64decode(token + "=" * (-len(token) % 4), validate=True))
+            try:
+                decoded = json.loads(base64.b64decode(padded, validate=True))
+            except ValueError:
+                decoded = json.loads(base64.urlsafe_b64decode(padded))
             context = decoded["xtra"]["sourceContextId"]
         except (ValueError, TypeError, KeyError):
             _LOGGER.warning("Invalid Xtra sequence token")
@@ -179,7 +182,7 @@ class SxmStream:
             return []
         if source.get("sequenceToken") == token:
             return []
-        previous = {track.id for track in self.tracks}
+        previous = set(self._track_cache)
         self._tune_source = {**self._source, **source, "sequenceToken": source.get("sequenceToken")}
         self._remember_tracks()
         tracks = []
@@ -310,14 +313,14 @@ class SxmStream:
         entry = self._track_cache.get(track_id)
         if entry is None:
             return None
-        created, track = entry
-        if time.monotonic() - created >= TRACK_CACHE_TTL:
+        _, track = entry
+        if (
+            track.url
+            and (match := _SIGNED_WINDOW_RE.search(track.url))
+            and time.time() >= float(match.group(2))
+        ):
             del self._track_cache[track_id]
             return None
-        if track.url and (match := _SIGNED_WINDOW_RE.search(track.url)):
-            if time.time() >= float(match.group(2)):
-                del self._track_cache[track_id]
-                return None
         return track
 
     @property
