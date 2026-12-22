@@ -1,7 +1,9 @@
 """Regression tests for Xtra queue continuation."""
 
 import base64
+import asyncio
 import json
+import time
 from unittest.mock import AsyncMock
 
 from aiosxm.proxy import _find_track
@@ -71,3 +73,78 @@ async def test_proxy_retains_issued_xtra_tracks():
     assert await _find_track(stream, "unknown") is None
     assert client.request.await_count == 2
     assert stream._source["sequenceToken"] == _token("second")
+
+
+async def test_xtra_peek_same_token_stops():
+    token = _token("same")
+    client = AsyncMock()
+    client.request.side_effect = [
+        {"sequenceToken": token, "streams": [{"id": "one"}]},
+        {"sequenceToken": token, "streams": [{"id": "two"}]},
+    ]
+    stream = SxmStream(client, "channel-xtra", "channel")
+    await stream.initialize()
+
+    assert await stream.next_tracks() == []
+    assert [track.id for track in stream.tracks] == ["one"]
+    assert stream._source["sequenceToken"] == token
+    assert client.request.await_count == 2
+
+
+async def test_xtra_next_tracks_serializes_concurrent_requests():
+    first, second, third = _token("first"), _token("second"), _token("third")
+    client = AsyncMock()
+
+    async def request(*, method, url, json):
+        if url.endswith("/tuneSource"):
+            return {"sequenceToken": first, "streams": [{"id": "one"}]}
+        await asyncio.sleep(0)
+        if json["sequenceToken"] == first:
+            return {"sequenceToken": second, "streams": [{"id": "two"}]}
+        if json["sequenceToken"] == second:
+            return {"sequenceToken": third, "streams": [{"id": "three"}]}
+        raise AssertionError(f"Unexpected sequence token: {json['sequenceToken']}")
+
+    client.request.side_effect = request
+    stream = SxmStream(client, "channel-xtra", "channel")
+    await stream.initialize()
+
+    batches = await asyncio.gather(stream.next_tracks(), stream.next_tracks())
+
+    assert [[track.id for track in batch] for batch in batches] == [["two"], ["three"]]
+    assert stream._source["sequenceToken"] == third
+
+
+async def test_cached_track_uses_signed_url_expiry_not_cache_age():
+    future = int(time.time()) + 3600
+    client = AsyncMock()
+    stream = SxmStream(client, "channel-xtra", "channel")
+    stream._track_cache["old"] = (
+        0.0,
+        __import__("aiosxm.models", fromlist=["Track"]).Track(
+            id="old",
+            title="Old",
+            url=f"https://example.test/audio_1000000000-{future}_/master.m3u8",
+        ),
+    )
+
+    assert stream.find_track("old") is not None
+
+
+async def test_urlsafe_xtra_token():
+    payload = json.dumps(
+        {"xtra": {"sourceContextId": "ÿÿ", "recommendationId": "urlsafe"}},
+        ensure_ascii=False,
+    ).encode()
+    token = base64.urlsafe_b64encode(payload).decode().rstrip("=")
+    assert "-" in token or "_" in token
+
+    client = AsyncMock()
+    client.request.side_effect = [
+        {"sequenceToken": token, "streams": [{"id": "one"}]},
+        {"sequenceToken": _token("next"), "streams": [{"id": "two"}]},
+    ]
+    stream = SxmStream(client, "channel-xtra", "channel")
+    await stream.initialize()
+
+    assert [track.id for track in await stream.next_tracks()] == ["two"]
