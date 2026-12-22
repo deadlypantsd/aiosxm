@@ -6,6 +6,7 @@ import json
 import time
 from unittest.mock import AsyncMock
 
+from aiosxm.models import Track
 from aiosxm.proxy import _find_track
 from aiosxm.stream import SxmStream
 
@@ -121,7 +122,7 @@ async def test_cached_track_uses_signed_url_expiry_not_cache_age():
     stream = SxmStream(client, "channel-xtra", "channel")
     stream._track_cache["old"] = (
         0.0,
-        __import__("aiosxm.models", fromlist=["Track"]).Track(
+        Track(
             id="old",
             title="Old",
             url=f"https://example.test/audio_1000000000-{future}_/master.m3u8",
